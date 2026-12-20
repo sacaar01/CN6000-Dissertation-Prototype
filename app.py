@@ -383,19 +383,9 @@ if "results" in st.session_state and st.session_state["results"]:
         )
 
         st.markdown("**Step 4: Lecturer Grading Rubric**")
-               
-
-        # auto-suggest starting scores from the analysis (lecturer can still adjust)
-        suggested_s1 = max(1, min(10, round(res["depth_score"] / 10)))
-        suggested_s2 = max(1, min(10, round((res["depth_score"] * 0.7) / 10) + 2))
-        if color == "red":
-            suggested_s1 = min(suggested_s1, 3)
-            suggested_s2 = min(suggested_s2, 3)
-
-        s1 = st.slider("Authentic Experience & Mistakes (0–10)", 0, 10, suggested_s1)
-        s2 = st.slider("Critical Thinking & Evaluation (0–10)", 0, 10, suggested_s2)
+        s1 = st.slider("Authentic Experience & Mistakes (0–10)", 0, 10, 7)
+        s2 = st.slider("Critical Thinking & Evaluation (0–10)", 0, 10, 7)
         checked = st.checkbox("Disclosure log verified against highlighted cues")
         st.metric("Suggested Provisional Mark", f"{s1 + s2} / 20")
         if checked:
             st.caption("✅ Human-in-the-loop review recorded.")
-
