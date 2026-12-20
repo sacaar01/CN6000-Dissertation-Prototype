@@ -399,5 +399,3 @@ if "results" in st.session_state and st.session_state["results"]:
         if checked:
             st.caption("✅ Human-in-the-loop review recorded.")
 
-        if checked:
-            st.caption("✅ Human-in-the-loop review recorded.")
