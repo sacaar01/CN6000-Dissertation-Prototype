@@ -1,22 +1,61 @@
-# AI in E-Portfolio Framework (CN6000)
+# ePortfolio AI Governance & Explainable Review Workbench
 
-A local, explainable decision-support prototype for the University of East London (UEL) CN6000 dissertation: **"Generative AI and the Future of Digital Portfolios: Developing an AI Classification Prototype and Governance Framework for Authentic Assessment in Higher Education."**
+A local, privacy-first Streamlit prototype developed for the **CN6000 Design Science Research (DSR)** dissertation at the **University of East London (UEL)**.
 
-Instead of outputting a punitive Turnitin-style "AI percentage," this tool gives lecturers visual cues alongside the student's **4-Tier AI Disclosure Log** so final grading stays in human hands.
+This application operationalises a **4-Tier AI Governance Framework** for authentic ePortfolio assessment. Rather than generating opaque "AI percentage" misconduct scores, it pairs explainable linguistic indicators with a student-declared AI disclosure log so human assessors can make informed moderation decisions.
 
-## What It Does
-* **File Upload & Text Input:** Upload a `.txt`, `.docx`, or `.pdf` e-portfolio document (or paste a 200–400 word reflection directly).
-* **Left Panel — Stylistic Polish Highlights:** Checks sentence-level predictability (optional local **DistilRoBERTa** model or a fast rule-based fallback), sentence length uniformity, and formal transition words.
-* **Middle Panel — Reflection Depth:** Looks for cues based on **Gibbs' Reflective Cycle** (first-person agency, mistakes/emotions, and action/learning statements).
-* **Right Panel — Disclosure & Rubric:** Compares what the text analysis found against the student's declared tier and provides a simple lecturer grading rubric.
+---
 
-## 4-Tier AI Governance Reference
-* **Tier 1: No AI** — Written completely independently.
-* **Tier 2: Editorial / Grammar Polish** — Own draft, lightly edited for grammar and flow.
-* **Tier 3: Structural / Brainstorming** — AI used for outlines or ideas, rewritten by the student.
-* **Tier 4: Unauthorized Generation** — AI generated the core work without permission.
+## Key Features
 
-## How to Run (GitHub Codespaces or Local)
-1. Install the required packages:
+- **100% Local Processing:** All document extraction and NLP scoring run locally. No student text is transmitted to external cloud APIs.
+- **Multi-Format Input:** Supports `.txt`, `.docx`, and `.pdf` uploads as well as direct pasted reflection text.
+- **Dual-Branch Linguistic Engine:**
+  - **Stylistic Polish Branch:** Measures sentence-level predictability (using optional local `distilroberta-base` or fast lexical heuristics), formal transition markers, and sentence-length burstiness (CV).
+  - **Reflection Depth Branch:** Evaluates cues aligned with **Gibbs' Reflective Cycle** — first-person agency, affective/challenge descriptors, and causal/action-planning statements.
+- **4-Tier Governance Alignment:** Compares the student's self-declared tier (*Tier 1: No AI* to *Tier 4: Unauthorized Generation*) against the extracted linguistic evidence.
+- **Human-in-the-Loop Grading Rubric:** Interactive lecturer scoring sliders, moderation notes, verification toggle, and a **downloadable JSON audit export**.
+- **Custom Institutional UI:** Styled via `.streamlit/config.toml` and `styles.css`.
+
+---
+
+## Project Structure
+
+```text
+CN6000-Dissertation-Prototype/
+├── .streamlit/
+│   └── config.toml      # Native Streamlit theme (indigo/slate palette)
+├── app.py               # Main Streamlit application & local NLP pipeline
+├── requirements.txt     # Python dependencies
+├── styles.css           # Custom CSS stylesheet (hero banner, tabs, cards)
+└── README.md            # Project documentation
+```
+
+---
+
+## How to Run Locally
+
+1. **Install dependencies:**
    ```bash
    pip install -r requirements.txt
+   ```
+
+2. **Launch the application:**
+   ```bash
+   streamlit run app.py
+   ```
+
+3. *(Optional)* Toggle **Use Local DistilRoBERTa** in the sidebar to enable transformer-based predictability scoring. Note that the first run will download the `distilroberta-base` weights from Hugging Face.
+
+---
+
+## Ethics & Governance Notice
+
+This artefact is strictly a **decision-support tool** designed to assist human lecturers during moderation. It does not automate grading or academic integrity verdicts; final assessment decisions remain with the human assessor.
+
+---
+
+## Author
+
+- **Module:** CN6000 — Design Science Research Dissertation
+- **Institution:** University of East London (UEL)
