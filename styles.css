@@ -1,0 +1,123 @@
+/* Main canvas & spacing */
+.block-container {
+    padding-top: 1.5rem;
+    padding-bottom: 3rem;
+    max-width: 1260px;
+}
+
+/* Sidebar styling - neutral grey */
+[data-testid="stSidebar"] {
+    background-color: #F1F5F9;
+    border-right: 1px solid #CBD5E1;
+}
+
+
+/* Hide default Streamlit hamburger & footer for a published-software look */
+#MainMenu { visibility: hidden; }
+footer { visibility: hidden; }
+header[data-testid="stHeader"] {
+    background: transparent;
+}
+
+/* Tab bar polish */
+.stTabs [data-baseweb="tab-list"] {
+    gap: 8px;
+    background-color: #E2E8F0;
+    padding: 4px;
+    border-radius: 10px;
+    margin-bottom: 1.25rem;
+}
+.stTabs [data-baseweb="tab"] {
+    border-radius: 8px;
+    padding: 8px 18px;
+    font-weight: 600;
+    color: #475569;
+    border: none !important;
+}
+.stTabs [aria-selected="true"] {
+    background-color: #FFFFFF !important;
+    color: #1D4ED8 !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+/* Elevated cards for bordered containers */
+[data-testid="stVerticalBlockBorderWrapper"] {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 12px !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    padding: 0.75rem 1rem;
+}
+
+/* Metric KPI cards */
+[data-testid="stMetric"] {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 12px;
+    padding: 1rem 1.2rem;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+/* Inputs & text areas */
+.stTextArea textarea,
+.stTextInput input,
+.stSelectbox [data-baseweb="select"] > div {
+    background-color: #FFFFFF !important;
+    border-radius: 8px !important;
+    border-color: #CBD5E1 !important;
+}
+
+/* Primary button polish */
+.stButton > button[kind="primary"] {
+    background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
+    border: none;
+    border-radius: 8px;
+    font-weight: 600;
+    padding: 0.6rem 1.2rem;
+    box-shadow: 0 4px 10px rgba(37, 99, 235, 0.25);
+    transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+.stButton > button[kind="primary"]:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 14px rgba(37, 99, 235, 0.35);
+}
+
+/* File uploader dropzone */
+[data-testid="stFileUploaderDropzone"] {
+    background-color: #FFFFFF;
+    border: 2px dashed #93C5FD;
+    border-radius: 12px;
+    padding: 1.25rem;
+}
+
+/* Hero header card */
+.hero-banner {
+    background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%);
+    color: #FFFFFF;
+    padding: 1.75rem 2rem;
+    border-radius: 14px;
+    margin-bottom: 1.5rem;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+}
+.hero-eyebrow {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: #93C5FD;
+    margin-bottom: 0.35rem;
+}
+.hero-title {
+    font-size: 1.9rem;
+    font-weight: 800;
+    margin: 0;
+    letter-spacing: -0.02em;
+    color: #FFFFFF;
+}
+.hero-subtitle {
+    font-size: 0.95rem;
+    color: #CBD5E1;
+    margin: 0.45rem 0 0 0;
+    max-width: 780px;
+    line-height: 1.45;
+}

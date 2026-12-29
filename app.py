@@ -1,391 +1,530 @@
 import io
+import json
 import re
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
 import numpy as np
+import pandas as pd
 import streamlit as st
 from docx import Document
 from pypdf import PdfReader
 
+# Must be the very first Streamlit call on the page
 st.set_page_config(
-    page_title="AI ePortfolio Governance Prototype (CN6000)",
-    page_icon="🎓",
+    page_title="ePortfolio AI Governance Workbench | CN6000",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
 
-# reads text out of uploaded txt, docx, or pdf files
-def get_text_from_file(uploaded_file):
-    filename = uploaded_file.name.lower()
-    data = uploaded_file.read()
-
-    if filename.endswith(".txt"):
-        return data.decode("utf-8", errors="ignore")
-    elif filename.endswith(".docx"):
-        doc = Document(io.BytesIO(data))
-        return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
-    elif filename.endswith(".pdf"):
-        reader = PdfReader(io.BytesIO(data))
-        return "\n".join((page.extract_text() or "") for page in reader.pages)
-    return ""
+def load_stylesheet(file_name: str = "styles.css") -> None:
+    # Load external CSS file if it exists
+    css_path = Path(__file__).parent / file_name
+    if css_path.exists():
+        st.markdown(f"<style>{css_path.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
 
 
-# loads DistilRoBERTa only once so the app doesn't slow down
-@st.cache_resource(show_spinner="Loading local DistilRoBERTa model...")
-def load_model():
-    from transformers import AutoTokenizer, AutoModelForMaskedLM
-    import torch
-
-    name = "distilroberta-base"
-    tokenizer = AutoTokenizer.from_pretrained(name)
-    model = AutoModelForMaskedLM.from_pretrained(name)
-    model.eval()
-    return tokenizer, model, torch
+load_stylesheet("styles.css")
 
 
-# gives a 0 to 1 score for how predictable / smooth a sentence sounds
-def get_predictability(sentence, use_transformer=False):
-    if use_transformer:
-        try:
-            tokenizer, model, torch = load_model()
-            inputs = tokenizer(sentence, return_tensors="pt", truncation=True, max_length=128)
-            with torch.no_grad():
-                outputs = model(**inputs, labels=inputs["input_ids"])
-                loss = outputs.loss.item()
-            score = max(0.0, min(1.0, (5.5 - loss) / 4.0))
-            return round(score, 2)
-        except Exception:
-            pass
+# Governance tiers and word lists
+GOVERNANCE_TIERS = [
+    "Tier 1: No AI",
+    "Tier 2: Editorial / Grammar Polish",
+    "Tier 3: Structural / Brainstorming",
+    "Tier 4: Unauthorized Generation",
+]
 
-    # quick fallback using average word length if the model is turned off
-    words = re.findall(r"\b\w+\b", sentence.lower())
-    if not words:
-        return 0.0
-    avg_len = np.mean([len(w) for w in words])
-    return round(max(0.0, min(1.0, (avg_len - 3.8) / 2.5)), 2)
+AI_TOOLS = [
+    "None",
+    "ChatGPT",
+    "Gemini",
+    "Claude",
+    "Grammarly",
+    "GitHub Copilot",
+    "Other",
+]
 
-
-# word lists for checking polish and reflection depth
-FORMAL_WORDS = [
+# Phrases that show up a lot when an LLM smooths out a draft
+FORMAL_TRANSITIONS = [
     "furthermore", "moreover", "consequently", "in conclusion", "crucially",
     "paramount", "underscored", "significantly enhances", "fundamental aspect",
     "optimal", "proactive", "scalability", "enterprise environments",
     "continuous monitoring", "nevertheless", "thus", "therefore it is essential",
+    "it is imperative", "comprehensive", "facilitates", "streamlined",
 ]
 
-FIRST_PERSON = [
-    r"\bi\b", r"\bmy\b", r"\bme\b", r"\bi've\b", r"\bi'm\b", r"\bi'll\b",
-    r"\bduring sprint\b", r"\bmy sql\b", r"\bi forgot\b", r"\bi checked\b",
-]
-
-EMOTION_AND_MISTAKES = [
-    "frustrated", "mistake", "failed", "forgot", "wrong", "struggled",
-    "confused", "couldn't figure out", "realised", "realized", "oversight",
-    "bug", "error", "challenge", "unsure", "annoyed", "surprised",
-]
-
-ACTION_AND_LEARNING = [
-    "because", "next time", "i will", "therefore", "so that",
-    "as a result", "drop", "dropped", "changed", "before deployment",
-    "before pushing", "in future", "lesson", "learned",
-]
-
-
-def split_into_sentences(text):
-    parts = re.split(r"(?<=[.!?])\s+", text.strip())
-    return [p.strip() for p in parts if p.strip()]
+# Simple keyword groups mapped to Gibbs' Reflective Cycle
+GIBBS_LEXICON = {
+    "First-Person Agency": [
+        r"\bi\b", r"\bmy\b", r"\bme\b", r"\bi've\b", r"\bi'm\b", r"\bi'll\b", r"\bmyself\b",
+    ],
+    "Affective / Challenge Cues": [
+        "frustrated", "mistake", "failed", "forgot", "wrong", "struggled",
+        "confused", "couldn't figure out", "realised", "realized", "oversight",
+        "bug", "error", "challenge", "unsure", "annoyed", "surprised", "difficult",
+    ],
+    "Causal & Action Planning": [
+        "because", "next time", "i will", "therefore", "so that", "as a result",
+        "changed", "before deployment", "before pushing", "in future", "lesson",
+        "learned", "refactored", "tested", "decided", "would approach",
+    ],
+}
 
 
-# main function that runs both checks on the student's reflection
-def check_reflection(text, use_transformer=False):
-    sentences = split_into_sentences(text)
+# File reading and local NLP helpers
+def extract_text(uploaded_file) -> str:
+    # Read plain text from txt, docx, or pdf uploads
+    name = uploaded_file.name.lower()
+    raw = uploaded_file.read()
+    if name.endswith(".txt"):
+        return raw.decode("utf-8", errors="ignore").strip()
+    if name.endswith(".docx"):
+        doc = Document(io.BytesIO(raw))
+        return "\n".join(p.text.strip() for p in doc.paragraphs if p.text.strip())
+    if name.endswith(".pdf"):
+        reader = PdfReader(io.BytesIO(raw))
+        return "\n".join((page.extract_text() or "").strip() for page in reader.pages).strip()
+    return ""
+
+
+@st.cache_resource(show_spinner="Loading local DistilRoBERTa encoder...")
+def load_local_transformer():
+    # Cache the model so it doesn't reload on every click
+    import torch
+    from transformers import AutoModelForMaskedLM, AutoTokenizer
+
+    model_name = "distilroberta-base"
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    model = AutoModelForMaskedLM.from_pretrained(model_name)
+    model.eval()
+    return tokenizer, model, torch
+
+
+def score_sentence_predictability(sentence: str, use_transformer: bool) -> float:
+    # Returns a 0-1 score: higher means smoother/more predictable wording
+    if use_transformer:
+        try:
+            tokenizer, model, torch = load_local_transformer()
+            encoded = tokenizer(sentence, return_tensors="pt", truncation=True, max_length=128)
+            with torch.no_grad():
+                loss = model(**encoded, labels=encoded["input_ids"]).loss.item()
+            return round(max(0.0, min(1.0, (5.5 - loss) / 4.0)), 2)
+        except Exception:
+            # Fall back to quick heuristic if the local model fails
+            pass
+
+    words = re.findall(r"\b\w+\b", sentence.lower())
+    if not words:
+        return 0.0
+    avg_word_len = float(np.mean([len(w) for w in words]))
+    return round(max(0.0, min(1.0, (avg_word_len - 3.8) / 2.5)), 2)
+
+
+def split_sentences(text: str) -> List[str]:
+    cleaned = re.sub(r"\s+", " ", text.strip())
+    parts = re.split(r"(?<=[.!?])\s+", cleaned)
+    return [p.strip() for p in parts if len(p.strip()) > 2]
+
+
+def analyze_submission(text: str, use_transformer: bool = False) -> Optional[Dict]:
+    sentences = split_sentences(text)
     if not sentences:
         return None
 
-    # 1. check stylistic polish (how uniform and formal the sentences are)
-    lengths = [len(re.findall(r"\b\w+\b", s)) for s in sentences]
-    length_sd = float(np.std(lengths)) if len(lengths) > 1 else 0.0
+    all_words = re.findall(r"\b[a-zA-Z]+\b", text.lower())
+    word_count = len(all_words)
+    lexical_diversity = round(len(set(all_words)) / max(1, word_count), 2)
+
+    # Branch A: stylistic polish and sentence rhythm (burstiness)
+    sent_lengths = [len(re.findall(r"\b\w+\b", s)) for s in sentences]
+    length_mean = float(np.mean(sent_lengths))
+    length_sd = float(np.std(sent_lengths)) if len(sent_lengths) > 1 else 0.0
+    burstiness_cv = round(length_sd / max(1.0, length_mean), 2)
     uniformity = max(0.0, min(1.0, 1.0 - (length_sd / 10.0)))
 
-    sentence_results = []
+    sentence_records = []
     total_formal = 0
     pred_scores = []
 
-    for s in sentences:
+    for idx, s in enumerate(sentences, start=1):
         s_low = s.lower()
-        found_formal = [w for w in FORMAL_WORDS if w in s_low]
-        total_formal += len(found_formal)
-
-        pred = get_predictability(s, use_transformer)
+        markers = [m for m in FORMAL_TRANSITIONS if m in s_low]
+        total_formal += len(markers)
+        pred = score_sentence_predictability(s, use_transformer)
         pred_scores.append(pred)
 
-        polish_val = min(1.0, (0.55 * pred) + (0.45 * min(1.0, len(found_formal) / 1.5)))
-        if polish_val >= 0.58:
+        # Blend predictability with formal transition hits
+        polish_score = round(min(1.0, 0.55 * pred + 0.45 * min(1.0, len(markers) / 1.5)), 2)
+        if polish_score >= 0.58:
             level = "High"
-        elif polish_val >= 0.35:
+        elif polish_score >= 0.35:
             level = "Moderate"
         else:
             level = "Low"
 
-        sentence_results.append({
+        sentence_records.append({
+            "index": idx,
             "sentence": s,
-            "score": round(polish_val, 2),
+            "word_count": len(re.findall(r"\b\w+\b", s)),
+            "predictability": pred,
+            "polish_score": polish_score,
             "level": level,
-            "formal_words": found_formal,
-            "pred": pred,
+            "markers": markers,
         })
 
     avg_pred = float(np.mean(pred_scores))
-    formal_ratio = min(1.0, total_formal / max(1, len(sentences)))
-    overall_polish = round(min(1.0, 0.4 * avg_pred + 0.35 * formal_ratio + 0.25 * uniformity), 2)
+    formal_density = min(1.0, total_formal / max(1, len(sentences)))
+    overall_polish = round(min(1.0, 0.40 * avg_pred + 0.35 * formal_density + 0.25 * uniformity), 2)
 
     if overall_polish >= 0.55:
-        polish_label = "High Stylistic Polish"
+        polish_band = "High Polish"
     elif overall_polish >= 0.32:
-        polish_label = "Moderate Stylistic Polish"
+        polish_band = "Moderate Polish"
     else:
-        polish_label = "Low Stylistic Polish"
+        polish_band = "Low Polish"
 
-    # 2. check reflection depth using Gibbs' Reflective Cycle cues
+    # Branch B: Gibbs' Reflective Cycle cues
     low_text = text.lower()
-    fp_count = sum(len(re.findall(p, low_text)) for p in FIRST_PERSON)
-    found_mistakes = [w for w in EMOTION_AND_MISTAKES if w in low_text]
-    found_actions = [w for w in ACTION_AND_LEARNING if w in low_text]
+    fp_hits = sum(len(re.findall(p, low_text)) for p in GIBBS_LEXICON["First-Person Agency"])
+    affective_hits = [w for w in GIBBS_LEXICON["Affective / Challenge Cues"] if w in low_text]
+    action_hits = [w for w in GIBBS_LEXICON["Causal & Action Planning"] if w in low_text]
 
+    # Cap each category so one repeated word can't inflate the score
     depth_score = min(
         100,
         int(
-            min(35, fp_count * 7)
-            + min(30, len(found_mistakes) * 12)
-            + min(35, len(found_actions) * 12)
+            min(35, fp_hits * 7)
+            + min(30, len(affective_hits) * 12)
+            + min(35, len(action_hits) * 12)
         ),
     )
 
     if depth_score >= 60:
-        depth_label = "High Critical Reflection Depth"
+        depth_band = "Critical Reflection"
     elif depth_score >= 30:
-        depth_label = "Moderate / Descriptive Reflection"
+        depth_band = "Descriptive Reflection"
     else:
-        depth_label = "Low Reflection Depth"
+        depth_band = "Low Reflection Depth"
 
     return {
-        "sentences": sentence_results,
+        "word_count": word_count,
+        "sentence_count": len(sentences),
+        "lexical_diversity": lexical_diversity,
         "length_sd": round(length_sd, 2),
+        "burstiness_cv": burstiness_cv,
         "total_formal": total_formal,
         "overall_polish": overall_polish,
-        "polish_label": polish_label,
-        "fp_count": fp_count,
-        "mistakes": found_mistakes,
-        "actions": found_actions,
+        "polish_band": polish_band,
+        "sentences": sentence_records,
+        "fp_hits": fp_hits,
+        "affective_hits": affective_hits,
+        "action_hits": action_hits,
         "depth_score": depth_score,
-        "depth_label": depth_label,
+        "depth_band": depth_band,
     }
 
 
-# compares the student's declared tier against what the text check found
-def check_tier_match(tier, results):
-    polish = results["overall_polish"]
-    depth = results["depth_score"]
+def evaluate_governance_alignment(tier: str, metrics: Dict) -> Tuple[str, str, str]:
+    # Compare declared tier against what the text checks found
+    polish = metrics["overall_polish"]
+    depth = metrics["depth_score"]
 
     if "Tier 1" in tier and polish >= 0.55 and depth < 35:
         return (
             "red",
-            "🔴 Tier Mismatch & Low Reflection Depth",
-            "The text looks heavily polished with very few personal reflection cues, which doesn't match a Tier 1 (No AI) claim. Recommend a rubric review or quick chat.",
+            "Tier Mismatch — Manual Review Recommended",
+            "High stylistic polish combined with very few personal reflection cues doesn't align "
+            "with a Tier 1 (No AI) declaration. Worth a rubric check or quick chat with the student.",
         )
     if "Tier 2" in tier or "Tier 3" in tier:
         if depth >= 45:
             return (
                 "amber",
-                "🟡 Disclosed Tier 2/3 Polish — Aligned",
-                "The polish matches what the student declared, and the personal reflection is still strong. No false-positive penalty.",
+                "Disclosed AI Assistance — Aligned",
+                "Polish indicators match the declared editing or brainstorming tier, "
+                "and authentic reflection cues are still present. Ready for normal grading.",
             )
         return (
             "amber",
-            "🟡 Disclosed AI Use — Check Reflection Depth",
-            "AI help was declared, but there aren't many personal reflection cues. Worth checking the student's edits against the rubric.",
+            "Disclosed AI Assistance — Inspect Reflection Depth",
+            "AI help was declared transparently, though personal reflection cues are sparse. "
+            "Check the student's edit notes against the assessment rubric.",
         )
     if "Tier 4" in tier:
         return (
             "red",
-            "🔴 Tier 4: Unauthorized Generation",
-            "This falls under unauthorized generation and doesn't meet authentic assessment rules.",
+            "Tier 4 — Unauthorized Generation",
+            "Declared usage falls outside permitted boundaries under the 4-Tier Governance Framework.",
         )
     return (
         "green",
-        "🟢 Tier 1 Aligned",
-        "Low polish and strong first-person reflection cues fit human writing. Ready for normal grading.",
+        "Tier 1 — Aligned",
+        "Natural sentence variation and strong first-person cues fit independent authorship.",
     )
 
 
-# --- Page layout starts here ---
-st.title("🎓 AI ePortfolio Governance & Explainable Review Prototype")
-st.caption(
-    "CN6000 decision-support dashboard — shows visual cues alongside the student's "
-    "4-Tier AI disclosure log instead of a punitive cheating percentage."
+# Sidebar
+with st.sidebar:
+    st.header("Assessment Controls")
+    input_mode = st.radio(
+        "Submission Source",
+        ["Upload Document (.txt, .docx, .pdf)", "Paste Reflection Text"],
+    )
+
+    use_transformer = st.toggle(
+        "Use Local DistilRoBERTa",
+        value=False,
+        help="Turns on local distilroberta-base predictability scoring. Off uses fast lexical heuristics.",
+    )
+
+    st.divider()
+    st.subheader("4-Tier Governance Scale")
+    st.markdown(
+        "- **Tier 1:** No AI assistance\n"
+        "- **Tier 2:** Editorial / grammar polish\n"
+        "- **Tier 3:** Structural / brainstorming\n"
+        "- **Tier 4:** Unauthorized generation"
+    )
+    st.divider()
+    st.caption(
+        "All processing runs locally. No student text is sent to external APIs. "
+        "Decision-support output only — final grading stays with the human assessor."
+    )
+
+
+# Hero header (styled by styles.css)
+st.markdown(
+    """
+    <div class="hero-banner">
+        <div class="hero-eyebrow">University of East London &middot; CN6000 Design Science Research</div>
+        <h1 class="hero-title">ePortfolio AI Governance & Explainable Review Workbench</h1>
+        <p class="hero-subtitle">
+            Local decision-support platform pairing stylistic polish indicators and Gibbs' Reflective Cycle cues
+            with a student-declared 4-Tier AI disclosure log.
+        </p>
+    </div>
+    """,
+    unsafe_allow_html=True,
 )
 
-# sidebar for picking the input mode
-with st.sidebar:
-    st.header("Step 1: Load Submission")
-    mode = st.radio(
-        "Input Source",
-        [
-            "Upload Portfolio Document (.txt, .docx, .pdf)",
-            "Paste Custom Reflection",
-        ],
-    )
 
-    use_model = st.checkbox(
-        "Enable Local DistilRoBERTa Scoring",
-        value=False,
-        help="Runs distilroberta-base locally. Leave off for instant demo mode.",
-    )
+# Main tabbed workspace
+tab_input, tab_review, tab_method = st.tabs([
+    "1. Submission & Declaration",
+    "2. Explainable Review Dashboard",
+    "3. Framework & Methodology",
+])
 
-    st.divider()
-    st.markdown("**4-Tier Governance Reference**")
-    st.markdown(
-        "- **Tier 1:** No AI\n"
-        "- **Tier 2:** Editorial / Grammar Polish\n"
-        "- **Tier 3:** Structural / Brainstorming\n"
-        "- **Tier 4:** Unauthorized Generation"
-    )
+with tab_input:
+    col_doc, col_decl = st.columns([1.45, 1.0], gap="large")
 
-TIERS = [
-    "Tier 1: No AI",
-    "Tier 2: Editorial/Grammar Polish",
-    "Tier 3: Structural/Brainstorming Assistance",
-    "Tier 4: Unauthorized Generation",
-]
+    with col_doc:
+        st.subheader("Portfolio Reflection")
+        extracted_text = ""
+        source_filename = "Pasted text"
 
-# load text based on whether the user uploads a file or pastes text
-if mode == "Upload Portfolio Document (.txt, .docx, .pdf)":
-    uploaded = st.file_uploader("Upload your ePortfolio document", type=["txt", "docx", "pdf"])
-    extracted = ""
-    if uploaded is not None:
-        extracted = get_text_from_file(uploaded)
-        st.success(f"Loaded **{uploaded.name}** ({len(extracted.split())} words).")
+        if input_mode == "Upload Document (.txt, .docx, .pdf)":
+            uploaded_file = st.file_uploader(
+                "Upload ePortfolio document",
+                type=["txt", "docx", "pdf"],
+                label_visibility="collapsed",
+            )
+            if uploaded_file is not None:
+                source_filename = uploaded_file.name
+                extracted_text = extract_text(uploaded_file)
+                st.success(f"Loaded **{source_filename}** ({len(extracted_text.split())} words).")
 
-    reflection_text = st.text_area(
-        "Extracted Text (you can trim it to a 200–400 word reflection before checking)",
-        value=extracted,
-        height=180,
-    )
-else:
-    reflection_text = st.text_area(
-        "Paste Student ePortfolio Reflection (200–400 words)",
-        placeholder="Paste a reflective entry here...",
-        height=150,
-    )
+            submission_text = st.text_area(
+                "Extracted text (editable — trim to a 200-400 word reflective entry if needed)",
+                value=extracted_text,
+                height=260,
+            )
+        else:
+            submission_text = st.text_area(
+                "Paste reflective entry (recommended 200-400 words)",
+                placeholder="Paste student ePortfolio reflection here...",
+                height=260,
+            )
 
-# disclosure log inputs
-c1, c2, c3 = st.columns(3)
-with c1:
-    ai_tool = st.text_input("AI Tool Used", value="None")
-with c2:
-    prompt_purpose = st.text_input("Prompt Purpose", value="N/A")
-with c3:
-    human_edits = st.text_input("Human Edits Made", value="All text written independently.")
-
-declared_tier = st.selectbox("Student Declared Governance Tier", TIERS)
-
-# run the analysis when the button is clicked
-if st.button("🔍 Analyze Submission", type="primary"):
-    if not reflection_text.strip():
-        st.warning("Please upload or paste a reflection first.")
-    else:
-        st.session_state["results"] = check_reflection(reflection_text, use_transformer=use_model)
-        st.session_state["saved_tier"] = declared_tier
-        st.session_state["saved_log"] = {
-            "tool": ai_tool,
-            "purpose": prompt_purpose,
-            "edits": human_edits,
-        }
-
-# show the 3-column results dashboard
-if "results" in st.session_state and st.session_state["results"]:
-    res = st.session_state["results"]
-    tier_used = st.session_state["saved_tier"]
-    log_used = st.session_state["saved_log"]
-
-    st.divider()
-    left, middle, right = st.columns([1.3, 1.0, 1.1])
-
-    # left column: highlighted sentences
-    with left:
-        st.subheader("Left: Stylistic Polish Highlights")
+    with col_decl:
+        st.subheader("Student AI Disclosure Log")
         st.caption(
-            f"Overall: **{res['polish_label']}** ({res['overall_polish']}) | "
-            f"Sentence length SD: **{res['length_sd']}** | "
-            f"Formal words: **{res['total_formal']}**"
+            "Self-declared metadata submitted by the student alongside their portfolio. "
+            "Used to check alignment instead of relying on black-box AI percentages."
+        )
+        declared_tier = st.selectbox("Declared Governance Tier", GOVERNANCE_TIERS)
+        ai_tool = st.selectbox("AI Tool Used", AI_TOOLS)
+        prompt_purpose = st.text_input("Prompt Purpose", value="N/A" if ai_tool == "None" else "")
+        human_edits = st.text_input(
+            "Human Edits & Verification",
+            value="All text authored independently." if ai_tool == "None" else "",
         )
 
-        for item in res["sentences"]:
-            if item["level"] == "High":
-                bg, border, tag = "#fef2f2", "#dc2626", "High Polish"
-            elif item["level"] == "Moderate":
-                bg, border, tag = "#fefce8", "#ca8a04", "Moderate Polish"
-            else:
-                bg, border, tag = "#f0fdf4", "#16a34a", "Low Polish"
+        st.write("")
+        run_btn = st.button("Run Governance Analysis", type="primary", use_container_width=True)
 
-            extra = (
-                f"<br><small><b>Formal words:</b> {', '.join(item['formal_words'])}</small>"
-                if item["formal_words"]
-                else ""
+        if run_btn:
+            if not submission_text.strip():
+                st.warning("Upload a document or paste reflective text before running the analysis.")
+            else:
+                # Store results in session state so switching tabs doesn't wipe them
+                st.session_state["analysis"] = analyze_submission(
+                    submission_text, use_transformer=use_transformer
+                )
+                st.session_state["meta"] = {
+                    "filename": source_filename,
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "engine": "DistilRoBERTa (local)" if use_transformer else "Lexical Heuristics",
+                    "tier": declared_tier,
+                    "tool": ai_tool,
+                    "purpose": prompt_purpose.strip() or "N/A",
+                    "edits": human_edits.strip() or "N/A",
+                }
+                st.success("Analysis complete. Open **2. Explainable Review Dashboard** to inspect results.")
+
+
+with tab_review:
+    if "analysis" not in st.session_state or not st.session_state["analysis"]:
+        st.info(
+            "No submission analyzed yet. Upload or paste a reflection in "
+            "**1. Submission & Declaration** and run the analysis."
+        )
+    else:
+        res = st.session_state["analysis"]
+        meta = st.session_state["meta"]
+        verdict_color, verdict_title, verdict_msg = evaluate_governance_alignment(meta["tier"], res)
+
+        # Top KPI strip
+        k1, k2, k3, k4 = st.columns(4)
+        with k1:
+            st.metric("Stylistic Polish", f"{res['overall_polish']:.2f}", res["polish_band"])
+        with k2:
+            st.metric("Reflection Depth", f"{res['depth_score']}/100", res["depth_band"])
+        with k3:
+            st.metric("Sentence Burstiness", f"CV {res['burstiness_cv']}", f"Length SD: {res['length_sd']} words")
+        with k4:
+            st.metric("Lexical Diversity", f"{res['lexical_diversity']:.2f}", f"{res['word_count']} words")
+
+        st.divider()
+        left_col, right_col = st.columns([1.45, 1.0], gap="large")
+
+        # Left side: per-sentence evidence cards and rhythm bar chart
+        with left_col:
+            st.subheader("Sentence-Level Stylistic Polish Evidence")
+
+            for row in res["sentences"]:
+                with st.container(border=True):
+                    c_meta, c_badge = st.columns([2, 1])
+                    c_meta.caption(f"Sentence {row['index']}  |  {row['word_count']} words")
+                    label = f"{row['level']} Polish ({row['polish_score']:.2f})"
+                    if row["level"] == "High":
+                        c_badge.error(label)
+                    elif row["level"] == "Moderate":
+                        c_badge.warning(label)
+                    else:
+                        c_badge.success(label)
+
+                    st.write(row["sentence"])
+                    if row["markers"]:
+                        st.caption(f"**Transition markers:** {', '.join(row['markers'])}")
+
+            st.subheader("Sentence Rhythm & Polish Profile")
+            chart_df = pd.DataFrame(res["sentences"]).set_index("index")[["polish_score", "predictability"]]
+            chart_df.columns = ["Polish Score", "Predictability"]
+            st.bar_chart(chart_df, height=230)
+
+        # Right side: governance verdict, Gibbs cues, rubric and JSON export
+        with right_col:
+            st.subheader("Governance Alignment")
+            if verdict_color == "green":
+                st.success(f"**{verdict_title}**\n\n{verdict_msg}")
+            elif verdict_color == "amber":
+                st.warning(f"**{verdict_title}**\n\n{verdict_msg}")
+            else:
+                st.error(f"**{verdict_title}**\n\n{verdict_msg}")
+
+            st.subheader("Gibbs' Reflective Cycle Indicators")
+            st.progress(res["depth_score"] / 100)
+            st.markdown(f"**First-Person Agency:** `{res['fp_hits']}` occurrences")
+            st.markdown(
+                f"**Affective / Challenge Cues:** "
+                f"{', '.join(res['affective_hits']) if res['affective_hits'] else 'None detected'}"
             )
             st.markdown(
-                f"""
-                <div style="background:{bg}; border-left:5px solid {border}; padding:10px 12px;
-                            border-radius:6px; margin-bottom:8px; color:#1f2937;">
-                    <small><b>{tag}</b> (predictability: {item['pred']})</small><br>
-                    {item['sentence']}
-                    {extra}
-                </div>
-                """,
-                unsafe_allow_html=True,
+                f"**Causal & Action Planning:** "
+                f"{', '.join(res['action_hits']) if res['action_hits'] else 'None detected'}"
             )
 
-    # middle column: reflection depth score
-    with middle:
-        st.subheader("Middle: Reflection Depth")
-        if res["depth_score"] >= 60:
-            st.success(f"**{res['depth_label']}** ({res['depth_score']}/100)")
-        elif res["depth_score"] >= 30:
-            st.warning(f"**{res['depth_label']}** ({res['depth_score']}/100)")
-        else:
-            st.error(f"**{res['depth_label']}** ({res['depth_score']}/100)")
+            st.divider()
+            st.subheader("Declared Disclosure Summary")
+            st.markdown(
+                f"- **Tier:** {meta['tier']}\n"
+                f"- **Tool:** {meta['tool']}\n"
+                f"- **Purpose:** {meta['purpose']}\n"
+                f"- **Human Edits:** {meta['edits']}\n"
+                f"- **Engine:** {meta['engine']}"
+            )
 
-        st.progress(res["depth_score"] / 100)
-        st.markdown(f"**First-Person Cues:** `{res['fp_count']}` found")
-        st.markdown(
-            f"**Mistake / Emotion Words:** {', '.join(res['mistakes']) if res['mistakes'] else 'None found'}"
-        )
-        st.markdown(
-            f"**Action / Learning Words:** {', '.join(res['actions']) if res['actions'] else 'None found'}"
-        )
-        st.caption("Based on Gibbs' Reflective Cycle.")
+            st.divider()
+            st.subheader("Lecturer Grading Rubric (Human-in-the-Loop)")
+            s_auth = st.slider("Authentic Experience & Mistakes (0-10)", 0, 10, 7)
+            s_crit = st.slider("Critical Thinking & Evaluation (0-10)", 0, 10, 7)
+            assessor_note = st.text_input(
+                "Assessor Moderation Note",
+                placeholder="Optional feedback or follow-up note...",
+            )
+            verified = st.checkbox("Disclosure log verified against linguistic evidence")
 
-    # right column: disclosure log and marking sliders
-    with right:
-        st.subheader("Right: Disclosure & Rubric")
-        color, title, msg = check_tier_match(tier_used, res)
-        if color == "green":
-            st.success(f"**{title}**\n\n{msg}")
-        elif color == "amber":
-            st.warning(f"**{title}**\n\n{msg}")
-        else:
-            st.error(f"**{title}**\n\n{msg}")
+            st.metric("Provisional Rubric Mark", f"{s_auth + s_crit} / 20")
 
-        st.markdown("**Student AI Disclosure Log**")
-        st.markdown(
-            f"- **Declared Tier:** {tier_used}\n"
-            f"- **AI Tool:** {log_used['tool']}\n"
-            f"- **Purpose:** {log_used['purpose']}\n"
-            f"- **Human Edits:** {log_used['edits']}"
-        )
+            # Pack everything into a downloadable JSON audit record
+            audit_payload = {
+                "submission": meta,
+                "metrics": {
+                    "word_count": res["word_count"],
+                    "overall_polish": res["overall_polish"],
+                    "polish_band": res["polish_band"],
+                    "depth_score": res["depth_score"],
+                    "depth_band": res["depth_band"],
+                    "burstiness_cv": res["burstiness_cv"],
+                    "lexical_diversity": res["lexical_diversity"],
+                },
+                "governance_verdict": verdict_title,
+                "assessor_review": {
+                    "authentic_experience": s_auth,
+                    "critical_thinking": s_crit,
+                    "provisional_mark": f"{s_auth + s_crit}/20",
+                    "disclosure_verified": verified,
+                    "note": assessor_note,
+                },
+            }
+            st.download_button(
+                "Export Moderation Audit (JSON)",
+                data=json.dumps(audit_payload, indent=2),
+                file_name=f"audit_{meta['timestamp'].replace(' ', '_').replace(':', '')}.json",
+                mime="application/json",
+                use_container_width=True,
+            )
 
-        st.markdown("**Step 4: Lecturer Grading Rubric**")
-        s1 = st.slider("Authentic Experience & Mistakes (0–10)", 0, 10, 7)
-        s2 = st.slider("Critical Thinking & Evaluation (0–10)", 0, 10, 7)
-        checked = st.checkbox("Disclosure log verified against highlighted cues")
-        st.metric("Suggested Provisional Mark", f"{s1 + s2} / 20")
-        if checked:
-            st.caption("✅ Human-in-the-loop review recorded.")
+
+with tab_method:
+    st.subheader("Framework & Scoring Overview")
+    st.markdown(
+        """
+        This prototype puts the **4-Tier AI Governance Framework** into practice as part of a
+        Design Science Research (DSR) artefact for authentic ePortfolio assessment. Instead of
+        spitting out a black-box misconduct percentage, it surfaces two linguistic views beside
+        the student's self-declared disclosure log.
+
+        1. **Stylistic Polish Branch:** Looks at sentence-level predictability (optional local
+           `distilroberta-base` or lexical heuristics), formal transition markers, and sentence-length
+           burstiness (coefficient of variation).
+        2. **Reflection Depth Branch:** Checks for cues linked to **Gibbs' Reflective Cycle** —
+           first-person agency, affective/challenge descriptors, and causal/action-planning statements.
+        3. **Human-in-the-Loop Moderation:** Flags show *alignment* or *mismatch* for a lecturer to
+           inspect. Final marks and any academic integrity follow-up always stay with the human assessor.
+        """
+    )
